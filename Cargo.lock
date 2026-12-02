@@ -138,7 +138,7 @@ dependencies = [
 
 [[package]]
 name = "fe2o3-crust"
-version = "0.1.79"
+version = "0.1.83"
 dependencies = [
  "crossterm",
  "libc",
@@ -460,7 +460,7 @@ dependencies = [
 
 [[package]]
 name = "particles"
-version = "0.1.7"
+version = "0.2.0"
 dependencies = [
  "fe2o3-crust",
  "fe2o3-glow",

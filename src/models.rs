@@ -25,6 +25,15 @@ pub enum Level {
 pub const LEVELS: [Level; 4] = [Level::Atom, Level::Nucleus, Level::Nucleon, Level::Quark];
 
 impl Level {
+    /// The step's own name, what a search for it takes.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Level::Atom => "atom",
+            Level::Nucleus => "nucleus",
+            Level::Nucleon => "nucleon",
+            Level::Quark => "quark",
+        }
+    }
     pub fn title(&self) -> &'static str {
         match self {
             Level::Atom => "atom — carbon-12",

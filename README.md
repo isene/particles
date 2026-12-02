@@ -53,7 +53,7 @@ First start fetches the nineteen articles (a few seconds), then the app works of
 | J K, Shift+↓/↑ | Scroll the article one line |
 | Space, PgUp/PgDn | Scroll the article one page |
 | g G | Top / bottom of the article |
-| / | Find a particle by symbol or name |
+| / | Find a particle by symbol or name, or a step of the zoom: atom, nucleus, nucleon, quark |
 | c | Ask Claude about this particle (follow-ups keep context) |
 | Ctrl-A | A full Claude session about what is on screen, as in every Fe₂O₃ app |
 | C | Toggle the Claude conversation view |
@@ -66,10 +66,13 @@ First start fetches the nineteen articles (a few seconds), then the app works of
 ## CLI
 
 ```
-particles [PARTICLE] [--fetch]
+particles [PARTICLE] [--find TEXT] [--fetch]
+particles --png FILE [--find TEXT] [--size 120x50]
 ```
 
 - `PARTICLE` starts on that particle, by symbol (`t`, `H`, `νe`) or name (`top quark`, `higgs`)
+- `--find TEXT` opens on what `/` finds: a particle, or a step of the zoom by name (`atom`, `nucleus`, `nucleon`, `quark`). With nothing found it opens as usual and says so
+- `--png FILE` writes that view as a picture and exits; no terminal needed. A step of the zoom is the model as the terminal draws it in pixels; a particle is the chart with that particle lit. `--size` is the picture in character cells of 10×20 pixels (default `120x50`; `160x45` makes 1600×900, 16:9)
 - `--fetch` re-fetches the articles
 - `-v` prints the version
 

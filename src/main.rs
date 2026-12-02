@@ -13,6 +13,7 @@ mod canvas;
 mod data;
 mod fetch;
 mod models;
+mod picture;
 
 use canvas::{Canvas, View3};
 use crust::style;
@@ -36,6 +37,9 @@ const SIDE_MIN: u16 = SIDE_X + 40;
 const DETAIL_Y: u16 = GRID_Y + 4 * CELL_H + 2;
 /// In the zoom view the model gets the room the chart would have used.
 const ZOOM_BOTTOM: u16 = 12;
+/// The model's turn when the zoom first opens.
+const YAW: f64 = 0.6;
+const PITCH: f64 = 0.35;
 
 #[derive(PartialEq, Clone, Copy)]
 enum View {
@@ -67,17 +71,33 @@ struct App {
 fn main() {
     let mut force_fetch = false;
     let mut start: Option<String> = None;
-    for a in std::env::args().skip(1) {
+    let (mut query, mut png, mut size) = (None, None, None);
+    let mut args = std::env::args().skip(1);
+    while let Some(a) = args.next() {
         match a.as_str() {
             "--fetch" => force_fetch = true,
+            "--find" => query = args.next(),
+            "--size" => size = args.next(),
+            "--png" => match args.next() {
+                Some(f) => png = Some(f),
+                None => {
+                    eprintln!("particles: --png needs a file name");
+                    std::process::exit(2);
+                }
+            },
             "-h" | "--help" => {
                 println!("particles — Standard Model explorer (Fe2O3 suite)");
                 println!();
-                println!("Usage: particles [PARTICLE] [--fetch]");
+                println!("Usage: particles [PARTICLE] [--find TEXT] [--fetch]");
+                println!("       particles --png FILE [--find TEXT] [--size 120x50]");
                 println!();
-                println!("  PARTICLE    start on a particle (symbol or name)");
-                println!("  --fetch     re-fetch the Wikipedia articles");
-                println!("  -v          print version");
+                println!("  PARTICLE      start on a particle (symbol or name)");
+                println!("  --find TEXT   open on what / finds: a particle, or a step of the zoom");
+                println!("                (atom, nucleus, nucleon, quark)");
+                println!("  --png FILE    write that view as a picture and exit");
+                println!("  --size CxR    the picture in character cells of 10x20 pixels (default 120x50)");
+                println!("  --fetch       re-fetch the Wikipedia articles");
+                println!("  -v            print version");
                 println!();
                 println!("Articles cache at ~/.particles/particles.json; the UI works offline.");
                 return;
@@ -88,6 +108,41 @@ fn main() {
             }
             other => start = Some(other.to_string()),
         }
+    }
+
+    let mut sel = 0usize;
+    if let Some(q) = start {
+        match data::find(&q) {
+            Some(i) => sel = i,
+            None => {
+                eprintln!("particles: no particle matches '{q}'");
+                std::process::exit(1);
+            }
+        }
+    }
+    // --find goes where / goes. With nothing found the chart opens as
+    // usual and says so.
+    let query = query.filter(|q| !q.trim().is_empty());
+    let hit = query.as_deref().and_then(seek);
+    let note = match (&query, hit) {
+        (Some(q), None) => Some(format!("no match for {}", q.trim())),
+        _ => None,
+    };
+    // The picture needs no articles, so it is made before they load.
+    if let Some(out) = png {
+        if let Some(n) = note {
+            eprintln!("particles: {n}");
+            std::process::exit(2);
+        }
+        let (c, r) = picture::cells(size.as_deref());
+        if let Err(e) = std::fs::write(&out, picture::png(hit.unwrap_or(Hit::Particle(sel)), c, r)) {
+            eprintln!("particles: {out}: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    if let Some(Hit::Particle(i)) = hit {
+        sel = i;
     }
 
     let cache = if force_fetch { None } else { data::load() };
@@ -110,17 +165,6 @@ fn main() {
         }
     };
 
-    let mut sel = 0usize;
-    if let Some(q) = start {
-        match data::find(&q) {
-            Some(i) => sel = i,
-            None => {
-                eprintln!("particles: no particle matches '{q}'");
-                std::process::exit(1);
-            }
-        }
-    }
-
     use std::io::IsTerminal;
     if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
         let text = detail_text(&PARTICLES[sel], &cache, false);
@@ -137,12 +181,15 @@ fn main() {
         view: View::Table,
         pane: Pane2::Article,
         level: 0,
-        yaw: 0.6,
-        pitch: 0.35,
+        yaw: YAW,
+        pitch: PITCH,
         cache,
         chat: Vec::new(),
         pixels: None,
     };
+    if let Some(h) = hit {
+        go(&mut app, h);
+    }
 
     Crust::init();
     Crust::set_app_identity("Particles");
@@ -152,6 +199,9 @@ fn main() {
     status.scroll = false;
 
     draw_all(&mut app, &mut detail, &mut status, cols, rows);
+    if let Some(n) = note {
+        status.say(&style::rgb(&n, Some(ERR_RGB), None, ""));
+    }
 
     loop {
         let key = match Input::getchr(None) {
@@ -220,13 +270,12 @@ fn main() {
             "g" | "HOME" => detail.top(),
             "G" | "END" => detail.bottom(),
             "/" => {
-                let q = status.ask_or_cancel("Find particle: ", "");
+                let q = status.ask_or_cancel("Find a particle, or atom, nucleus, nucleon, quark: ", "");
                 print!("{}", Cursor::hide_seq());
                 std::io::stdout().flush().ok();
-                match q.as_deref().map(data::find) {
-                    Some(Some(i)) => {
-                        app.view = View::Table;
-                        select(&mut app, i, &mut detail, cols, rows);
+                match q.as_deref().map(seek) {
+                    Some(Some(hit)) => {
+                        go(&mut app, hit);
                         draw_all(&mut app, &mut detail, &mut status, cols, rows);
                     }
                     Some(None) => status.say(&style::rgb("no match", Some(ERR_RGB), None, "")),
@@ -323,6 +372,44 @@ fn main() {
 }
 
 // ─────────────────────────── selection ───────────────────────────────
+
+/// Where `/` and `--find` go: a particle in the chart, or a step of the
+/// zoom by its index in LEVELS.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Hit {
+    Particle(usize),
+    Level(usize),
+}
+
+/// A step of the zoom by its name ("quark", "nucleons"), else a particle
+/// as data::find takes it. The step goes first, so "quark" is the bottom
+/// of the zoom and not the up quark, which "up quark" or "u" still find.
+fn seek(query: &str) -> Option<Hit> {
+    let q = query.trim().to_lowercase();
+    LEVELS
+        .iter()
+        .position(|l| q == l.name() || q == format!("{}s", l.name()))
+        .map(Hit::Level)
+        .or_else(|| data::find(query).map(Hit::Particle))
+}
+
+/// Open the view a search found.
+fn go(app: &mut App, hit: Hit) {
+    match hit {
+        Hit::Particle(i) => {
+            if i != app.sel {
+                app.chat.clear();
+            }
+            app.sel = i;
+            app.view = View::Table;
+        }
+        Hit::Level(l) => {
+            app.level = l;
+            app.view = View::Zoom;
+        }
+    }
+    app.pane = Pane2::Article;
+}
 
 fn step(app: &mut App, dir: (i32, i32), detail: &mut Pane, cols: u16, rows: u16) {
     let (cx, cy) = PARTICLES[app.sel].pos;
@@ -487,23 +574,7 @@ fn draw_zoom(app: &mut App, cols: u16, rows: u16) {
     let pixels = app.pixels.get_or_insert_with(glow::Display::new).supported();
     let size = glow::cell_box(w as u16, h as u16);
     let mut cv = if pixels { Canvas::pixels(w, h, size) } else { Canvas::new(w, h) };
-    // The scale is whichever axis runs out of room first. A braille
-    // sub-pixel is half a cell wide and a quarter tall, and a cell is
-    // about twice as tall as it is wide, so those are square as well.
-    let (sx, sy) = level.span();
-    let view = View3 {
-        yaw: app.yaw,
-        pitch: app.pitch,
-        eye: 5.0,
-        scale: ((cv.pw() as f64 / (2.0 * sx)).min(cv.ph() as f64 / (2.0 * sy))) * 0.92,
-    };
-    let (pts, lines) = models::scene(level);
-    view.draw(&mut cv, &pts);
-    // Flux tubes and field lines go on top: they are the point of the
-    // picture, and a sea of dots would otherwise bury them.
-    for (a, b, rgb) in &lines {
-        view.draw_line(&mut cv, a, b, *rgb);
-    }
+    model(level, app.yaw, app.pitch, &mut cv);
 
     let mut s = String::new();
     for y in 0..h {
@@ -541,6 +612,27 @@ fn draw_zoom(app: &mut App, cols: u16, rows: u16) {
         }
     }
     std::io::stdout().flush().ok();
+}
+
+/// A step of the zoom drawn into `cv`, as large as it fits.
+fn model(level: models::Level, yaw: f64, pitch: f64, cv: &mut Canvas) {
+    // The scale is whichever axis runs out of room first. A braille
+    // sub-pixel is half a cell wide and a quarter tall, and a cell is
+    // about twice as tall as it is wide, so those are square as well.
+    let (sx, sy) = level.span();
+    let view = View3 {
+        yaw,
+        pitch,
+        eye: 5.0,
+        scale: ((cv.pw() as f64 / (2.0 * sx)).min(cv.ph() as f64 / (2.0 * sy))) * 0.92,
+    };
+    let (pts, lines) = models::scene(level);
+    view.draw(cv, &pts);
+    // Flux tubes and field lines go on top: they are the point of the
+    // picture, and a sea of dots would otherwise bury them.
+    for (a, b, rgb) in &lines {
+        view.draw_line(cv, a, b, *rgb);
+    }
 }
 
 fn help_line(app: &App) -> String {
@@ -822,7 +914,7 @@ fn help_text() -> String {
          \x20 J K / Shift-↓ ↑     scroll the article\n\
          \x20 Space, PgDn/PgUp    page the article\n\
          \x20 g G                 top / bottom\n\
-         \x20 /                   find a particle\n\
+         \x20 /                   find a particle, or a step: atom, nucleus, nucleon, quark\n\
          \x20 c                   ask Claude about this particle\n\
          \x20 Ctrl-A              a full Claude session about what is on screen\n\
          \x20 C                   toggle the Claude conversation\n\
@@ -926,4 +1018,29 @@ fn chat_text(app: &App) -> String {
     }
     out.push_str(&format!("{}\n", style::dim("c: ask a follow-up · ESC: back")));
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(name: &str) -> Hit {
+        Hit::Particle(PARTICLES.iter().position(|p| p.name == name).unwrap())
+    }
+
+    #[test]
+    fn a_search_finds_a_particle_or_a_step_of_the_zoom() {
+        assert_eq!(seek("electron"), Some(at("electron")));
+        assert_eq!(seek("up quark"), Some(at("up quark")));
+        assert_eq!(seek("u"), Some(at("up quark")));
+        assert_eq!(seek("Photon"), Some(at("photon")));
+        assert_eq!(seek("Higgs boson"), Some(at("Higgs boson")));
+        assert_eq!(seek("neutrino"), Some(at("electron neutrino")));
+        assert_eq!(seek("proton"), Some(at("proton")));
+        assert_eq!(seek("atom"), Some(Hit::Level(0)));
+        assert_eq!(seek(" Nucleus "), Some(Hit::Level(1)));
+        assert_eq!(seek("nucleons"), Some(Hit::Level(2)));
+        assert_eq!(seek("quark"), Some(Hit::Level(3)));
+        assert_eq!(seek("graviton"), None);
+    }
 }
